@@ -123,5 +123,27 @@ Added `.distinct()` to the query chain before `.all()`, so each song appears at 
 
 After the fix, `pytest tests/test_search.py -v` shows all 5 tests passing, including `test_search_no_duplicates_multi_tag_song`. Songs with 0 or 1 tag were also verified and remain unaffected. I also run the raw SQL again to make sure it works.
 
+# Issue 4 — I got notified when a friend added my song to a playlist but not when they rated it
 
+**How I reproduced it:**
+I seeded the database, then had darius rate a song shared by nova via `rate_song(darius.id, song.id, 5)`. I then queried all notifications for nova and filtered for `notification_type == "song_rated"` — the result was empty. Nova had a `song_added_to_playlist` notification from the seed data, proving notifications work in general, but nothing arrived for the rating.
 
+**How I found the root cause:**
+I compared `add_to_playlist()` and `rate_song()` side by side in `services/notification_service.py`. Both functions perform an action (add a song / save a rating), and `add_to_playlist()` ends with a `create_notification()` call. `rate_song()` had no such call — it saved the `Rating` row and committed, then returned. The notification step was simply missing.
+
+**Root cause:**
+`rate_song()` in `services/notification_service.py` saves the rating to the database but never calls `create_notification()`. The function has all the information it needs — it already looks up both the `song` and the `rater` — but the step to notify `song.shared_by` was never written. `add_to_playlist()` in the same file does notify correctly, so the omission was specific to the rating path.
+
+**Fix and side-effect check:**
+Added a `create_notification()` call at the end of `rate_song()`, before `db.session.commit()`, mirroring the same guard used in `add_to_playlist()` (only notify if the rater is not the original sharer):
+
+```python
+if song.shared_by != user_id:
+    create_notification(
+        user_id=song.shared_by,
+        notification_type="song_rated",
+        body=f"{rater.username} rated your song '{song.title}' {score}/5.",
+    )
+```
+
+After the fix, running the same test showed nova receiving a `song_rated` notification with the message `"darius rated your song 'Midnight Drive' 4/5."` The existing `song_added_to_playlist` notification was unaffected, and the rating itself was still saved correctly.

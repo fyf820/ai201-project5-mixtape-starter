@@ -36,3 +36,31 @@ The `playlist_entries` join table is notable: unlike simple join tables, it carr
 - **Services handle side effects** — one action (rating a song) can write to multiple tables (`Rating` + `Notification`) in a single service call
 - **Models self-serialize** — every model has `to_dict()`, so JSON shape is defined in one place
 
+# Issue 1 — My listening streak keeps resetting
+
+**How I reproduced it:**
+The test suite includes `test_streak_increments_on_sunday` in `tests/test_streaks.py`. Running `pytest tests/test_streaks.py -v` showed it failing — the test listens on Saturday, then again on Sunday, and asserts the streak goes from 1 to 2. Instead the streak stayed at 1, confirming the bug without touching any service code.
+
+**How I found the root cause:**
+I opened `services/streak_service.py` and read `update_listening_streak()`, which is the only function that modifies `user.listening_streak`. The logic has three branches: same day (no change), consecutive day (increment), and anything else (reset to 1). I focused on the consecutive-day branch because the test uses Saturday → Sunday, which is exactly one day apart. That line had an extra condition that immediately stood out as suspicious.
+
+**Root cause:**
+Python's `datetime.weekday()` returns `6` for Sunday. The consecutive-day branch in `update_listening_streak()` reads:
+
+```python
+elif days_since_last == 1 and today.weekday() != 6:
+    user.listening_streak += 1
+```
+
+The `and today.weekday() != 6` guard means: "only increment if today is not Sunday." So on any Sunday — even after a valid consecutive listen on Saturday — the condition evaluates to `False` and execution falls through to the `else` branch, resetting the streak to 1. Sunday was being treated the same as a skipped day.
+
+**Fix and side-effect check:**
+Removed the `today.weekday() != 6` guard, leaving only the day-gap check:
+
+```python
+elif days_since_last == 1:
+    user.listening_streak += 1
+```
+
+After the fix, `pytest tests/test_streaks.py -v` shows all 5 streak tests passing, including the Sunday test and the existing tests for same-day, consecutive-day, and skipped-day behavior — confirming no regressions in the other branches.
+

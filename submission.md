@@ -182,3 +182,20 @@ return [song.to_dict() for song in songs]
 ```
 
 After the fix, `pytest tests/test_playlists.py -v` shows all 3 tests passing, including `test_empty_playlist_returns_empty_list` which was already passing — confirming that an empty list `[:]` and `[]` behave the same and nothing broke for the edge case.
+
+# Regression Tests
+
+Regression tests for bugs 1, 3, and 5 are in `tests/test_regressions.py`. Each test is named after the bug it guards against and includes a comment describing what the original broken behavior was.
+
+| Test | Bug guarded |
+|---|---|
+| `test_regression_streak_full_week_through_sunday` | Bug 1 — streak resets on Sunday mid-week |
+| `test_regression_streak_sunday_to_monday_continues` | Bug 1 — streak broken across Sun→Mon boundary |
+| `test_regression_search_song_with_many_tags_appears_once` | Bug 3 — song with 5 tags appears 5× instead of once |
+| `test_regression_search_result_count_matches_unique_songs` | Bug 3 — total count inflated by tag count |
+| `test_regression_single_song_playlist_returns_that_song` | Bug 5 — `songs[:-1]` on 1-element list returns `[]` |
+| `test_regression_last_song_is_included` | Bug 5 — last song always dropped from any playlist |
+
+Run with: `pytest tests/test_regressions.py -v`
+
+# Commit Log

@@ -1,3 +1,17 @@
+# AI Usage
+
+I used Claude Code as a paired debugger and explainer throughout this project, not as a code generator. Here is specifically what I used it for and where I relied on my own judgment.
+
+**Understanding the codebase:** I asked Claude to explain the SQLAlchemy association tables (`friendships`, `song_tags`, `playlist_entries`) and the `db.relationship()` declarations on the `User` model. I hadn't seen self-referential many-to-many relationships before, and Claude traced how `primaryjoin` and `secondaryjoin` work when both foreign keys point to the same table.
+
+**Reproducing bugs:** For bugs 1, 3, and 5, I ran the existing pytest suite and read the failure output myself. For bugs 2 and 4, there were no pre-written tests, so I asked Claude to help me run HTTP requests in the terminal. Claude corrected my PowerShell syntax (`FLASK_APP=app:create_app flask run` doesn't work on Windows — it needs `$env:FLASK_APP = "..."`) and generated the `Invoke-WebRequest` commands. For bug 3, the HTTP endpoint appeared to work (returned count=1) due to SQLAlchemy's identity map masking the issue. I asked Claude to find another way to reproduce it; it ran a raw SQL query that bypassed the ORM and showed 3 duplicate rows for "Crown Heights Anthem."
+
+**Finding root causes:** I identified the suspicious lines myself by reading each service file. Claude helped me confirm my understanding — for example, I spotted `songs[:-1]` in `playlist_service.py` and knew it was wrong, and Claude confirmed that `[:-1]` drops the last element in Python. For bug 2, Claude explained the naive vs. timezone-aware datetime distinction in SQLite/SQLAlchemy, which I wasn't familiar with.
+
+**Fixing bugs:** I wrote or directed each fix. Claude checked that `.distinct()` must be called before `.all()` (not after, which would crash) and verified that the notification fix in `rate_song()` matched the existing pattern in `add_to_playlist()`.
+
+**Writing submission entries:** I drafted the submission.md like root cause explanations and asked Claude to refine the language to meet the precision standard in the rubric (naming exact functions, return values, and failure conditions).
+
 # Codebase Map
 
 ## Main Files
@@ -129,7 +143,7 @@ After the fix, `pytest tests/test_search.py -v` shows all 5 tests passing, inclu
 I seeded the database, then had darius rate a song shared by nova via `rate_song(darius.id, song.id, 5)`. I then queried all notifications for nova and filtered for `notification_type == "song_rated"` — the result was empty. Nova had a `song_added_to_playlist` notification from the seed data, proving notifications work in general, but nothing arrived for the rating.
 
 **How I found the root cause:**
-I compared `add_to_playlist()` and `rate_song()` side by side in `services/notification_service.py`. Both functions perform an action (add a song / save a rating), and `add_to_playlist()` ends with a `create_notification()` call. `rate_song()` had no such call — it saved the `Rating` row and committed, then returned. The notification step was simply missing.
+The issue was about notifications, so I went directly to `services/notification_service.py` — the only file responsible for creating notifications. I looked for every function that performs a social action and checked whether each one notified the affected user. There were two: `add_to_playlist()` and `rate_song()`. I read them side by side and compared their structure. `add_to_playlist()` ends with a `create_notification()` call; `rate_song()` did not — it saved the `Rating` row and committed, then returned. That missing call was the moment I was confident I'd found the root cause, not just a suspicious area.
 
 **Root cause:**
 `rate_song()` in `services/notification_service.py` saves the rating to the database but never calls `create_notification()`. The function has all the information it needs — it already looks up both the `song` and the `rater` — but the step to notify `song.shared_by` was never written. `add_to_playlist()` in the same file does notify correctly, so the omission was specific to the rating path.
@@ -199,3 +213,4 @@ Regression tests for bugs 1, 3, and 5 are in `tests/test_regressions.py`. Each t
 Run with: `pytest tests/test_regressions.py -v`
 
 # Commit Log
+![alt text](image.png)

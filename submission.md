@@ -64,3 +64,28 @@ elif days_since_last == 1:
 
 After the fix, `pytest tests/test_streaks.py -v` shows all 5 streak tests passing, including the Sunday test and the existing tests for same-day, consecutive-day, and skipped-day behavior — confirming no regressions in the other branches.
 
+
+# Issue 2 — Friends Listening Now shows people from yesterday
+
+**How I reproduced it:**
+I hit `GET /feed/<nova_id>/listening-now` after seeding the database. The response included darius, whose most recent `ListeningEvent` had a `listened_at` timestamp from over 24 hours ago. Since the feed is supposed to show only friends who listened within the last 24 hours, darius should not have appeared. I then queried all listening events for nova's friends directly and printed each timestamp alongside whether it passed the 24-hour cutoff — 4 out of 8 events were stale but still appearing in the feed.
+
+**How I found the root cause:**
+I opened `services/feed_service.py` and looked at `get_friends_listening_now()`. The filter compares `ListeningEvent.listened_at` against a `cutoff` value. I checked how `cutoff` was built and how `listened_at` was stored. `cutoff` uses `datetime.now(timezone.utc)`, which produces a timezone-aware datetime. But `ListeningEvent.listened_at` is stored in SQLite, which strips timezone information — so when SQLAlchemy reads it back, it returns a naive datetime (no timezone). Comparing a naive and an aware datetime in Python causes the comparison to behave incorrectly, allowing stale events through.
+
+**Root cause:**
+`datetime.now(timezone.utc)` returns a timezone-aware datetime (it knows it is UTC). SQLite does not store timezone information, so `ListeningEvent.listened_at` is read back by SQLAlchemy as a naive datetime. When SQLAlchemy evaluates `ListeningEvent.listened_at >= cutoff` at the database layer, SQLite receives a cutoff string that includes UTC offset info while the stored timestamps have none — the comparison silently fails to filter correctly, and events from days ago pass through as if they were recent.
+
+**Fix and side-effect check:**
+Stripped the timezone from `cutoff` so both sides of the comparison are naive, matching what SQLite stores:
+
+```python
+# Before
+cutoff = datetime.now(timezone.utc) - RECENT_THRESHOLD
+
+# After
+cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - RECENT_THRESHOLD
+```
+
+After the fix, re-running the direct Python query showed that 4 stale events (from July 4–5) were correctly excluded, while the 3 recent events (from the past few hours) still appeared. The `get_activity_feed()` function in the same file intentionally has no time filter, so it was not affected by this change.
+

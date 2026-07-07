@@ -147,3 +147,38 @@ if song.shared_by != user_id:
 ```
 
 After the fix, running the same test showed nova receiving a `song_rated` notification with the message `"darius rated your song 'Midnight Drive' 4/5."` The existing `song_added_to_playlist` notification was unaffected, and the rating itself was still saved correctly.
+
+# Issue 5 — The last song in a playlist never shows up
+
+**How I reproduced it:**
+I ran `pytest tests/test_playlists.py -v`. Two tests failed immediately:
+
+- `test_playlist_returns_all_songs` — asserts `len(songs) == 5`, got `4`
+- `test_playlist_returns_songs_in_order` — asserts titles match `["Track 1"..."Track 5"]`, got only `["Track 1"..."Track 4"]`
+
+Both failures pointed to the same cause: the last song was missing from the returned list regardless of playlist size or song order.
+
+**How I found the root cause:**
+I opened `services/playlist_service.py` and read `get_playlist_songs()`. The function queries songs ordered by `playlist_entries.position` and then builds the return value. The final line immediately stood out:
+
+```python
+return [song.to_dict() for song in songs[:-1]]
+```
+
+`songs` is a Python list, and `[:-1]` is a slice that means "everything except the last element." For a 5-song playlist this returns 4 songs, for a 3-song playlist it returns 2, and for a 1-song playlist it returns an empty list.
+
+**Root cause:**
+`songs[:-1]` in `get_playlist_songs()` unconditionally drops the last element of the result list before returning. The SQL query correctly fetches all songs in order — the truncation happens entirely in Python on the last line of the function. This would affect every playlist regardless of size.
+
+**Fix and side-effect check:**
+Removed the `[:-1]` slice so the full list is returned:
+
+```python
+# Before
+return [song.to_dict() for song in songs[:-1]]
+
+# After
+return [song.to_dict() for song in songs]
+```
+
+After the fix, `pytest tests/test_playlists.py -v` shows all 3 tests passing, including `test_empty_playlist_returns_empty_list` which was already passing — confirming that an empty list `[:]` and `[]` behave the same and nothing broke for the edge case.

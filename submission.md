@@ -89,3 +89,39 @@ cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - RECENT_THRESHOLD
 
 After the fix, re-running the direct Python query showed that 4 stale events (from July 4–5) were correctly excluded, while the 3 recent events (from the past few hours) still appeared. The `get_activity_feed()` function in the same file intentionally has no time filter, so it was not affected by this change.
 
+# Issue 3 — The same song keeps showing up twice in search
+
+**How I reproduced it:**
+I ran a raw SQL query directly against the database to bypass the ORM layer:
+
+```sql
+SELECT song.title, tag.name
+FROM song
+JOIN song_tags ON song.id = song_tags.song_id
+JOIN tag ON tag.id = song_tags.tag_id
+```
+
+Filtering for "Crown Heights Anthem" returned 3 rows — one per tag (`rap`, `hip-hop`, `boom bap`) — for the same song. This confirmed the underlying SQL was producing duplicates. The HTTP endpoint appeared to return count=1 because SQLAlchemy's identity map collapses duplicate ORM objects by primary key at the Python level, masking the issue at the surface.
+
+**How I found the root cause:**
+I opened `services/search_service.py` and read `search_songs()`. The query does an `outerjoin` against the `song_tags` association table — but it never calls `.distinct()`. A SQL outer join produces one result row per matching joined row, so a song with 3 tags generates 3 rows in the result set. I confirmed this by running the raw SQL and counting 3 rows for "Crown Heights Anthem".
+
+**Root cause:**
+`db.session.query(Song).outerjoin(song_tags, Song.id == song_tags.c.song_id)` joins each song against every tag it has. Without `.distinct()`, the SQL engine returns one row per `(song, tag)` pair. "Crown Heights Anthem" has 3 tags, so it appears 3 times in the raw results. The test `test_search_no_duplicates_multi_tag_song` catches this — it asserts the song appears exactly once, and it was failing before the fix.
+
+**Fix and side-effect check:**
+Added `.distinct()` to the query chain before `.all()`, so each song appears at most once regardless of how many tags it has:
+
+```python
+# Before
+.all().distinct()   # wrong — .distinct() on a Python list crashes at runtime
+
+# After
+.distinct()
+.all()
+```
+
+After the fix, `pytest tests/test_search.py -v` shows all 5 tests passing, including `test_search_no_duplicates_multi_tag_song`. Songs with 0 or 1 tag were also verified and remain unaffected. I also run the raw SQL again to make sure it works.
+
+
+
